@@ -1,0 +1,54 @@
+name: full-debian
+image: debian:bookworm
+cpus: 2
+memory: 2GiB
+disk: 20GiB
+
+# 1. 多块自定义大小裸块存储磁盘（不格式化、不挂载）
+disks:
+  - name: data1
+    size: 1GiB
+  - name: data2
+    size: 2GiB
+
+# 2. 二层网络配置（仅引用网络名称，并设置 ip 或 dhcp 二选一；网络通过 `voyager net apply -f examples/net.yaml` 管理）
+network:
+  name: default
+  ip: 192.168.64.160
+
+# 3. VirtioFS 宿主机与虚拟机目录共享挂载
+mounts:
+  - host: ~/voyager-shared
+    guest: /mnt/voyager
+    writable: true
+
+# 4. SSH 登录配置
+ssh:
+  user: voyager
+  port: 22
+
+# 5. Unix Socket 跨宿主机桥接转发
+sockets:
+  - name: echo
+    remote: /var/run/voyager-test.sock
+    local: ~/.voyager/sockets/full-debian/voyager-test.sock
+
+# 6. Cloud-Init 初始化
+cloud_init:
+  hostname: full-debian
+  runcmd:
+    - |
+      python3 -c '
+      import os, socket
+      p = "/var/run/voyager-test.sock"
+      if os.path.exists(p): os.unlink(p)
+      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+      s.bind(p)
+      os.chmod(p, 0o666)
+      s.listen(5)
+      while True:
+          c, _ = s.accept()
+          c.sendall(b"voyager-socket-ok\n")
+          c.close()
+      ' >/var/log/voyager-sock.log 2>&1 &
+    - echo "hello-from-full-debian" > /mnt/voyager/guest-check.txt

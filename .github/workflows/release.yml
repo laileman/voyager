@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Release (macOS ARM64)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+
+      - name: Determine version metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: go test -v ./pkg/...
+
+      - name: Build and codesign binaries
+        run: |
+          make build \
+            GO=go \
+            VERSION="${{ steps.meta.outputs.version }}" \
+            COMMIT="${{ steps.meta.outputs.commit }}" \
+            BUILD_DATE="${{ steps.meta.outputs.build_date }}"
+          ./bin/voyager version
+
+      - name: Package release archive
+        id: pkg
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          ARCHIVE="voyager-${VERSION}-darwin-arm64.tar.gz"
+          mkdir -p dist/voyager
+          cp bin/voyager bin/voyager-vz entitlements.plist README.md dist/voyager/
+          cp -r examples dist/voyager/
+          tar -C dist -czf "dist/${ARCHIVE}" voyager
+          shasum -a 256 "dist/${ARCHIVE}" | sed 's|dist/||' > "dist/${ARCHIVE}.sha256"
+          echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.version }}
+          name: Voyager ${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          files: |
+            dist/${{ steps.pkg.outputs.archive }}
+            dist/${{ steps.pkg.outputs.archive }}.sha256

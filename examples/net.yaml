@@ -1,0 +1,8 @@
+networks:
+  - name: default
+    mode: shared-l2
+    subnet: 192.168.64.0/24
+    gateway: 192.168.64.1
+    bridge: bridge100
+    range_from: 192.168.64.10
+    range_to: 192.168.64.199
