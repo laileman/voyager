@@ -12,7 +12,9 @@ import (
 
 type VMConfig struct {
 	Name      string          `yaml:"name" json:"name"`
+	Arch      string          `yaml:"arch,omitempty" json:"arch,omitempty"`
 	Image     string          `yaml:"image" json:"image"`
+	Kernel    KernelConfig    `yaml:"kernel,omitempty" json:"kernel,omitempty"`
 	CPUs      uint            `yaml:"cpus" json:"cpus"`
 	Memory    string          `yaml:"memory" json:"memory"`
 	Disk      string          `yaml:"disk" json:"disk"`
@@ -22,6 +24,63 @@ type VMConfig struct {
 	SSH       SSHConfig       `yaml:"ssh" json:"ssh"`
 	Sockets   []SocketConfig  `yaml:"sockets" json:"sockets"`
 	CloudInit CloudInitConfig `yaml:"cloud_init" json:"cloud_init"`
+}
+
+// KernelConfig configures an optional custom Linux kernel (and optional initrd /
+// cmdline) to boot the VM instead of the guest disk's default EFI bootloader.
+// In YAML it accepts either a scalar string (URL, local path, or kernel alias)
+// or a mapping with path/url, initrd, and cmdline fields.
+type KernelConfig struct {
+	Arch    string `yaml:"arch,omitempty" json:"arch,omitempty"`
+	Source  string `yaml:"path,omitempty" json:"path,omitempty"`
+	URL     string `yaml:"url,omitempty" json:"url,omitempty"`
+	Initrd  string `yaml:"initrd,omitempty" json:"initrd,omitempty"`
+	Cmdline string `yaml:"cmdline,omitempty" json:"cmdline,omitempty"`
+}
+
+func (k *KernelConfig) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		k.Source = strings.TrimSpace(value.Value)
+		return nil
+	}
+	type rawKernel struct {
+		Arch    string `yaml:"arch"`
+		Path    string `yaml:"path"`
+		URL     string `yaml:"url"`
+		Source  string `yaml:"source"`
+		Initrd  string `yaml:"initrd"`
+		Cmdline string `yaml:"cmdline"`
+	}
+	var rk rawKernel
+	if err := value.Decode(&rk); err != nil {
+		return err
+	}
+	src := strings.TrimSpace(rk.Path)
+	if src == "" {
+		src = strings.TrimSpace(rk.URL)
+	}
+	if src == "" {
+		src = strings.TrimSpace(rk.Source)
+	}
+	if strings.TrimSpace(rk.Arch) != "" {
+		k.Arch = NormalizeArch(rk.Arch)
+	}
+	k.Source = src
+	k.URL = strings.TrimSpace(rk.URL)
+	k.Initrd = strings.TrimSpace(rk.Initrd)
+	k.Cmdline = strings.TrimSpace(rk.Cmdline)
+	return nil
+}
+
+func (k KernelConfig) Ref() string {
+	if strings.TrimSpace(k.Source) != "" {
+		return strings.TrimSpace(k.Source)
+	}
+	return strings.TrimSpace(k.URL)
+}
+
+func (k KernelConfig) IsEmpty() bool {
+	return k.Ref() == ""
 }
 
 type SocketConfig struct {
@@ -134,7 +193,19 @@ func Load(path string) (*VMConfig, error) {
 	return &cfg, nil
 }
 
+func NormalizeArch(arch string) string {
+	switch strings.ToLower(strings.TrimSpace(arch)) {
+	case "", "arm64", "aarch64":
+		return "arm64"
+	case "amd64", "x86_64", "x64":
+		return "amd64"
+	default:
+		return strings.ToLower(strings.TrimSpace(arch))
+	}
+}
+
 func (c *VMConfig) applyDefaults() {
+	c.Arch = NormalizeArch(c.Arch)
 	if c.CPUs == 0 {
 		c.CPUs = 2
 	}
@@ -159,6 +230,15 @@ func (c *VMConfig) applyDefaults() {
 	if c.CloudInit.Hostname == "" {
 		c.CloudInit.Hostname = c.Name
 	}
+	if c.Kernel.Source == "" && c.Kernel.URL != "" {
+		c.Kernel.Source = c.Kernel.URL
+	}
+	if strings.HasPrefix(c.Kernel.Source, "~/") {
+		c.Kernel.Source = ExpandPath(c.Kernel.Source)
+	}
+	if strings.HasPrefix(c.Kernel.Initrd, "~/") {
+		c.Kernel.Initrd = ExpandPath(c.Kernel.Initrd)
+	}
 	for i := range c.Sockets {
 		if c.Sockets[i].Local != "" {
 			c.Sockets[i].Local = ExpandPath(c.Sockets[i].Local)
@@ -177,6 +257,10 @@ func (c *VMConfig) applyDefaults() {
 func (c *VMConfig) Validate() error {
 	if strings.TrimSpace(c.Name) == "" {
 		return fmt.Errorf("name is required")
+	}
+	c.Arch = NormalizeArch(c.Arch)
+	if c.Arch != "arm64" && c.Arch != "amd64" {
+		return fmt.Errorf("unsupported arch %q (supported: arm64, amd64)", c.Arch)
 	}
 	if strings.TrimSpace(c.Image) == "" {
 		return fmt.Errorf("image is required (e.g. debian:bookworm)")

@@ -70,7 +70,7 @@ func BuildSeedISO(cfg *config.VMConfig, gateway, vmDir string) (string, error) {
 	isoPath := filepath.Join(vmDir, "seed.iso")
 	_ = os.Remove(isoPath)
 
-	cmd := exec.Command("hdiutil", "makehybrid", "-o", isoPath, "-hfs", "-joliet", "-iso", "-default-volume-name", "cidata", ciDir)
+	cmd := exec.Command("hdiutil", "makehybrid", "-o", isoPath, "-joliet", "-iso", "-default-volume-name", "cidata", ciDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("hdiutil makehybrid failed: %v (%s)", err, string(out))
 	}
@@ -108,6 +108,38 @@ func RenderUserData(cfg *config.VMConfig, sshKeys []string) string {
 	}
 
 	var cmds []string
+	// Ensure Virtio console (hvc0) has a login getty and GRUB outputs serial logs to hvc0
+	// so ~/.voyager/vms/<name>/console.log receives output even under EFI boot.
+	const consoleSetup = `(systemctl start serial-getty@hvc0.service 2>/dev/null || true) && ` +
+		`if [ -f /etc/default/grub ] && ! grep -q 'console=hvc0' /etc/default/grub; then ` +
+		`  sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"/GRUB_CMDLINE_LINUX_DEFAULT="\1 console=hvc0"/' /etc/default/grub && ` +
+		`  (update-grub 2>/dev/null || true); ` +
+		`fi`
+	cmds = append(cmds, consoleSetup)
+	if config.NormalizeArch(cfg.Arch) == "amd64" {
+		const rosettaSetup = `mkdir -p /mnt/rosetta && ` +
+			`(grep -q '/mnt/rosetta' /etc/fstab || echo 'rosetta /mnt/rosetta virtiofs ro,nofail 0 0' >> /etc/fstab) && ` +
+			`(mount -t virtiofs rosetta /mnt/rosetta || true) && ` +
+			`(modprobe binfmt_misc || true) && ` +
+			`(mountpoint -q /proc/sys/fs/binfmt_misc || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc || true) && ` +
+			`if [ -x /mnt/rosetta/rosetta ] && [ -e /proc/sys/fs/binfmt_misc/register ]; then ` +
+			`  [ -e /proc/sys/fs/binfmt_misc/rosetta ] || echo ':rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/mnt/rosetta/rosetta:OCF' > /proc/sys/fs/binfmt_misc/register || true; ` +
+			`  mkdir -p /etc/binfmt.d && echo ':rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/mnt/rosetta/rosetta:OCF' > /etc/binfmt.d/rosetta.conf; ` +
+			`fi && ` +
+			`if command -v dpkg >/dev/null 2>&1; then dpkg --add-architecture amd64 || true; fi && ` +
+			`if [ ! -x /usr/bin/uname.orig ]; then ` +
+			`  REAL_UNAME=$(command -v uname || echo /usr/bin/uname); ` +
+			`  cp -a "$REAL_UNAME" "${REAL_UNAME}.orig" && ` +
+			`  printf '#!/bin/sh\n"%s.orig" "$@" | sed "s/aarch64/x86_64/g; s/arm64/x86_64/g"\n' "$REAL_UNAME" > "$REAL_UNAME" && ` +
+			`  chmod 0755 "$REAL_UNAME"; ` +
+			`fi && ` +
+			`if [ -x /usr/bin/arch ] && [ ! -x /usr/bin/arch.orig ]; then ` +
+			`  cp -a /usr/bin/arch /usr/bin/arch.orig && ` +
+			`  printf '#!/bin/sh\necho x86_64\n' > /usr/bin/arch && ` +
+			`  chmod 0755 /usr/bin/arch; ` +
+			`fi`
+		cmds = append(cmds, rosettaSetup)
+	}
 	for i, m := range cfg.Mounts {
 		tag := fmt.Sprintf("mount%d", i)
 		opts := "rw,nofail"

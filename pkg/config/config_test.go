@@ -88,3 +88,19 @@ func TestDisksDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("expected error for reserved disk name")
 	}
 }
+
+func TestArchAndKernelConfig(t *testing.T) {
+	c := &VMConfig{Name: "vm", Arch: "x86_64", Image: "debian:bookworm"}
+	c.applyDefaults()
+	if c.Arch != "amd64" {
+		t.Fatalf("expected normalized arch amd64, got %q", c.Arch)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("unexpected error for amd64: %v", err)
+	}
+
+	bad := &VMConfig{Name: "vm", Arch: "riscv64", Image: "debian:bookworm"}
+	if err := bad.Validate(); err == nil {
+		t.Fatalf("expected error for unsupported arch riscv64")
+	}
+}

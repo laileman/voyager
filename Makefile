@@ -19,7 +19,6 @@ build:
 	@mkdir -p $(BINDIR)
 	$(GO) build -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/voyager
 	$(GO) build -ldflags "$(LDFLAGS)" -o $(HELPER) ./cmd/voyager-vz
-	codesign --entitlements entitlements.plist --force -s - $(BINARY)
 	codesign --entitlements entitlements.plist --force -s - $(HELPER)
 
 test:

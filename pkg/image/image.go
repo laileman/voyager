@@ -24,17 +24,18 @@ func report(prog Progress, stage string, done, total int64) {
 }
 
 type Template struct {
-	Alias       string
-	Distro      string
-	Release     string
-	Arch        string
-	URL         string
-	Format      string // "raw", "tar.xz", "tar.gz", "qcow2"
-	Description string
+	Alias       string `json:"alias"`
+	Distro      string `json:"distro"`
+	Release     string `json:"release"`
+	Arch        string `json:"arch"`
+	URL         string `json:"url"`
+	Format      string `json:"format"` // "raw", "tar.xz", "tar.gz", "qcow2"
+	Description string `json:"description"`
 }
 
-var Registry = map[string]Template{
-	"debian:bookworm": {
+var Catalog = []Template{
+	// ARM64 templates
+	{
 		Alias:       "debian:bookworm",
 		Distro:      "debian",
 		Release:     "bookworm (12)",
@@ -43,7 +44,7 @@ var Registry = map[string]Template{
 		Format:      "tar.xz",
 		Description: "Debian 12 (Bookworm) Official ARM64 Cloud Image",
 	},
-	"debian:trixie": {
+	{
 		Alias:       "debian:trixie",
 		Distro:      "debian",
 		Release:     "trixie (13)",
@@ -52,7 +53,7 @@ var Registry = map[string]Template{
 		Format:      "raw",
 		Description: "Debian 13 (Trixie) Official ARM64 Cloud Image",
 	},
-	"ubuntu:24.04": {
+	{
 		Alias:       "ubuntu:24.04",
 		Distro:      "ubuntu",
 		Release:     "noble (24.04 LTS)",
@@ -61,7 +62,7 @@ var Registry = map[string]Template{
 		Format:      "qcow2",
 		Description: "Ubuntu 24.04 LTS (Noble Numbat) ARM64 Cloud Image",
 	},
-	"ubuntu:22.04": {
+	{
 		Alias:       "ubuntu:22.04",
 		Distro:      "ubuntu",
 		Release:     "jammy (22.04 LTS)",
@@ -70,7 +71,7 @@ var Registry = map[string]Template{
 		Format:      "qcow2",
 		Description: "Ubuntu 22.04 LTS (Jammy Jellyfish) ARM64 Cloud Image",
 	},
-	"alpine:3.20": {
+	{
 		Alias:       "alpine:3.20",
 		Distro:      "alpine",
 		Release:     "3.20",
@@ -79,10 +80,104 @@ var Registry = map[string]Template{
 		Format:      "qcow2",
 		Description: "Alpine Linux 3.20 UEFI Cloud-Init ARM64",
 	},
+
+	// AMD64 (x86_64) templates
+	{
+		Alias:       "debian:bookworm",
+		Distro:      "debian",
+		Release:     "bookworm (12)",
+		Arch:        "amd64",
+		URL:         "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.tar.xz",
+		Format:      "tar.xz",
+		Description: "Debian 12 (Bookworm) Official AMD64 Cloud Image",
+	},
+	{
+		Alias:       "debian:trixie",
+		Distro:      "debian",
+		Release:     "trixie (13)",
+		Arch:        "amd64",
+		URL:         "https://cloud.debian.org/images/cloud/trixie/daily/latest/debian-13-genericcloud-amd64-daily.raw",
+		Format:      "raw",
+		Description: "Debian 13 (Trixie) Official AMD64 Cloud Image",
+	},
+	{
+		Alias:       "ubuntu:24.04",
+		Distro:      "ubuntu",
+		Release:     "noble (24.04 LTS)",
+		Arch:        "amd64",
+		URL:         "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img",
+		Format:      "qcow2",
+		Description: "Ubuntu 24.04 LTS (Noble Numbat) AMD64 Cloud Image",
+	},
+	{
+		Alias:       "ubuntu:22.04",
+		Distro:      "ubuntu",
+		Release:     "jammy (22.04 LTS)",
+		Arch:        "amd64",
+		URL:         "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img",
+		Format:      "qcow2",
+		Description: "Ubuntu 22.04 LTS (Jammy Jellyfish) AMD64 Cloud Image",
+	},
+	{
+		Alias:       "alpine:3.20",
+		Distro:      "alpine",
+		Release:     "3.20",
+		Arch:        "amd64",
+		URL:         "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/cloud/nocloud_alpine-3.20.3-x86_64-uefi-cloudinit-r0.qcow2",
+		Format:      "qcow2",
+		Description: "Alpine Linux 3.20 UEFI Cloud-Init AMD64",
+	},
 }
 
-func Resolve(name string) (Template, error) {
-	norm := strings.ToLower(strings.TrimSpace(name))
+// Registry preserves backwards-compatible map access for default (arm64) templates.
+var Registry = func() map[string]Template {
+	m := make(map[string]Template)
+	for _, t := range Catalog {
+		if t.Arch == "arm64" {
+			m[t.Alias] = t
+		}
+		m[t.Alias+"/"+t.Arch] = t
+	}
+	return m
+}()
+
+// ListCatalog returns image templates filtered by architecture ("arm64", "amd64", or "" / "all" for all).
+func ListCatalog(arch string) []Template {
+	norm := strings.ToLower(strings.TrimSpace(arch))
+	if norm == "" || norm == "all" {
+		out := make([]Template, len(Catalog))
+		copy(out, Catalog)
+		return out
+	}
+	targetArch := config.NormalizeArch(norm)
+	var out []Template
+	for _, t := range Catalog {
+		if t.Arch == targetArch {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func Resolve(name string, arch ...string) (Template, error) {
+	targetArch := "arm64"
+	if len(arch) > 0 && strings.TrimSpace(arch[0]) != "" {
+		targetArch = config.NormalizeArch(arch[0])
+		if targetArch == "" {
+			return Template{}, fmt.Errorf("unsupported image arch %q (supported: arm64, amd64)", arch[0])
+		}
+	}
+
+	raw := strings.TrimSpace(name)
+	norm := strings.ToLower(raw)
+	if strings.HasSuffix(norm, "/arm64") || strings.HasSuffix(norm, "-arm64") {
+		targetArch = "arm64"
+		norm = strings.TrimSuffix(strings.TrimSuffix(norm, "/arm64"), "-arm64")
+	} else if strings.HasSuffix(norm, "/amd64") || strings.HasSuffix(norm, "-amd64") || strings.HasSuffix(norm, "/x86_64") {
+		targetArch = "amd64"
+		norm = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(norm, "/amd64"), "-amd64"), "/x86_64")
+	}
+
 	switch norm {
 	case "debian", "debian:12", "debian:latest":
 		norm = "debian:bookworm"
@@ -95,25 +190,33 @@ func Resolve(name string) (Template, error) {
 	case "alpine", "alpine:latest":
 		norm = "alpine:3.20"
 	}
-	if tpl, ok := Registry[norm]; ok {
-		return tpl, nil
+
+	for _, tpl := range Catalog {
+		if tpl.Alias == norm && tpl.Arch == targetArch {
+			return tpl, nil
+		}
 	}
-	if strings.HasPrefix(name, "http://") || strings.HasPrefix(name, "https://") || strings.HasPrefix(name, "/") {
+
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "/") {
 		fmtType := "raw"
-		if strings.HasSuffix(name, ".qcow2") || strings.HasSuffix(name, ".img") {
+		if strings.HasSuffix(raw, ".qcow2") || strings.HasSuffix(raw, ".img") {
 			fmtType = "qcow2"
+		} else if strings.HasSuffix(raw, ".tar.xz") {
+			fmtType = "tar.xz"
+		} else if strings.HasSuffix(raw, ".tar.gz") {
+			fmtType = "tar.gz"
 		}
 		return Template{
-			Alias:       name,
+			Alias:       raw,
 			Distro:      "custom",
 			Release:     "custom",
-			Arch:        "arm64",
-			URL:         name,
+			Arch:        targetArch,
+			URL:         raw,
 			Format:      fmtType,
 			Description: "Custom Image Source",
 		}, nil
 	}
-	return Template{}, fmt.Errorf("unsupported image template %q (run 'voyager images' to see available templates)", name)
+	return Template{}, fmt.Errorf("unsupported image template %q for arch %s (run 'voyager images' to see available templates)", name, targetArch)
 }
 
 func CacheDir() string {
@@ -133,8 +236,12 @@ func safeFileName(alias string) string {
 	return b.String()
 }
 
-func EnsureBaseRawImage(imageName string, prog Progress) (string, error) {
-	tpl, err := Resolve(imageName)
+func EnsureBaseRawImage(imageName string, prog Progress, arch ...string) (string, error) {
+	// Note: Apple Virtualization.framework on Apple Silicon boots an ARM64 EFI/kernel root disk,
+	// while arch: amd64 VMs run x86_64 binaries via Rosetta 2 on top of the ARM64 kernel.
+	// If an explicit /amd64 suffix is requested on the image name, honor it; otherwise default
+	// base bootable disk to arm64 unless explicitly specified in imageName.
+	tpl, err := Resolve(imageName, arch...)
 	if err != nil {
 		return "", err
 	}
@@ -144,15 +251,20 @@ func EnsureBaseRawImage(imageName string, prog Progress) (string, error) {
 	if err := os.MkdirAll(CacheDir(), 0755); err != nil {
 		return "", err
 	}
-	safeName := safeFileName(tpl.Alias)
+	cacheKey := tpl.Alias
+	if tpl.Arch != "" && tpl.Arch != "arm64" {
+		cacheKey = tpl.Alias + "-" + tpl.Arch
+	}
+	safeName := safeFileName(cacheKey)
 	rawPath := filepath.Join(CacheDir(), safeName+".raw")
 	if info, err := os.Stat(rawPath); err == nil && info.Size() > 0 {
-		report(prog, "using cached image "+tpl.Alias, -1, -1)
+		report(prog, fmt.Sprintf("using cached image %s (%s)", tpl.Alias, tpl.Arch), -1, -1)
 		return rawPath, nil
 	}
 
 	dlPath := filepath.Join(CacheDir(), safeName+"."+tpl.Format)
-	if err := downloadFile(tpl.URL, dlPath, "downloading "+tpl.Alias, prog); err != nil {
+	label := fmt.Sprintf("downloading %s (%s)", tpl.Alias, tpl.Arch)
+	if err := downloadFile(tpl.URL, dlPath, label, prog); err != nil {
 		return "", err
 	}
 

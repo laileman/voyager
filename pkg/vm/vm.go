@@ -18,6 +18,7 @@ import (
 	"voyager/pkg/cloudinit"
 	"voyager/pkg/config"
 	"voyager/pkg/image"
+	"voyager/pkg/kernel"
 	"voyager/pkg/network"
 )
 
@@ -29,6 +30,9 @@ type State struct {
 	MAC                  string          `json:"mac"`
 	IP                   string          `json:"ip"`
 	DiskPath             string          `json:"disk_path"`
+	KernelPath           string          `json:"kernel_path,omitempty"`
+	InitrdPath           string          `json:"initrd_path,omitempty"`
+	KernelCmdline        string          `json:"kernel_cmdline,omitempty"`
 	CreatedAt            time.Time       `json:"created_at"`
 	NetworkName          string          `json:"network_name"`
 	NetworkInterfaceName string          `json:"network_interface_name"`
@@ -84,6 +88,7 @@ func (s *State) RefreshStatus() {
 			}
 			if ip, err := network.DiscoverIP(s.MAC, subnet); err == nil {
 				s.IP = ip
+				_ = SaveState(s)
 			}
 		}
 	} else if s.Status == "Running" {
@@ -231,19 +236,49 @@ func Prepare(cfg *config.VMConfig, prog image.Progress) (*State, error) {
 		return nil, err
 	}
 
+	var kernelPath, initrdPath, kernelCmdline string
+	if !cfg.Kernel.IsEmpty() {
+		// Note: Apple Virtualization.framework (VZLinuxBootLoader) on Apple Silicon
+		// always boots an arm64 Linux kernel (even when arch: amd64 is configured for
+		// Rosetta 2 userland), unless an explicit kernel.arch or /amd64 suffix is requested.
+		kArch := "arm64"
+		if cfg.Kernel.Arch != "" {
+			kArch = config.NormalizeArch(cfg.Kernel.Arch)
+		}
+		lp, err := kernel.Pull(cfg.Kernel.Ref(), cfg.Kernel.Initrd, prog, kArch)
+		if err != nil {
+			return nil, fmt.Errorf("prepare custom kernel: %w", err)
+		}
+		if detected := kernel.DetectKernelFileArch(lp.KernelPath); detected == "amd64" {
+			return nil, fmt.Errorf("kernel %q is an amd64 (x86_64) kernel image; Apple Virtualization.framework requires an arm64 kernel to boot (for arch: amd64 VMs, use an arm64 kernel + Rosetta 2)", lp.KernelPath)
+		}
+		kernelPath = lp.KernelPath
+		initrdPath = lp.InitrdPath
+		kernelCmdline = cfg.Kernel.Cmdline
+		if kernelCmdline == "" {
+			kernelCmdline = lp.Cmdline
+		}
+		if kernelCmdline == "" {
+			kernelCmdline = kernel.DefaultCmdline
+		}
+	}
+
 	mac := GenerateMAC()
 	if old, err := LoadState(cfg.Name); err == nil && old.MAC != "" {
 		mac = old.MAC
 	}
 
 	st := &State{
-		Name:        cfg.Name,
-		Config:      *cfg,
-		Status:      "Stopped",
-		MAC:         mac,
-		DiskPath:    diskPath,
-		CreatedAt:   time.Now(),
-		NetworkName: netDef.Name,
+		Name:          cfg.Name,
+		Config:        *cfg,
+		Status:        "Stopped",
+		MAC:           mac,
+		DiskPath:      diskPath,
+		KernelPath:    kernelPath,
+		InitrdPath:    initrdPath,
+		KernelCmdline: kernelCmdline,
+		CreatedAt:     time.Now(),
+		NetworkName:   netDef.Name,
 	}
 	if err := SaveState(st); err != nil {
 		return nil, err
@@ -370,22 +405,38 @@ func BuildVZConfig(st *State) (*vz.VirtualMachineConfiguration, *NetworkRuntime,
 		return nil, nil, err
 	}
 
-	nvramPath := filepath.Join(vmDir, "efi_nvram.bin")
-	var efiStore *vz.EFIVariableStore
-	if _, err := os.Stat(nvramPath); os.IsNotExist(err) {
-		efiStore, err = vz.NewEFIVariableStore(nvramPath, vz.WithCreatingEFIVariableStore())
+	var bootLoader vz.BootLoader
+	if st.KernelPath != "" {
+		cmdline := st.KernelCmdline
+		if cmdline == "" {
+			cmdline = kernel.DefaultCmdline
+		}
+		opts := []vz.LinuxBootLoaderOption{vz.WithCommandLine(cmdline)}
+		if st.InitrdPath != "" {
+			opts = append(opts, vz.WithInitrd(st.InitrdPath))
+		}
+		bootLoader, err = vz.NewLinuxBootLoader(st.KernelPath, opts...)
 		if err != nil {
-			return nil, nil, fmt.Errorf("create EFI store: %w", err)
+			return nil, nil, fmt.Errorf("create Linux bootloader (%s): %w", st.KernelPath, err)
 		}
 	} else {
-		efiStore, err = vz.NewEFIVariableStore(nvramPath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("open EFI store: %w", err)
+		nvramPath := filepath.Join(vmDir, "efi_nvram.bin")
+		var efiStore *vz.EFIVariableStore
+		if _, err := os.Stat(nvramPath); os.IsNotExist(err) {
+			efiStore, err = vz.NewEFIVariableStore(nvramPath, vz.WithCreatingEFIVariableStore())
+			if err != nil {
+				return nil, nil, fmt.Errorf("create EFI store: %w", err)
+			}
+		} else {
+			efiStore, err = vz.NewEFIVariableStore(nvramPath)
+			if err != nil {
+				return nil, nil, fmt.Errorf("open EFI store: %w", err)
+			}
 		}
-	}
-	bootLoader, err := vz.NewEFIBootLoader(vz.WithEFIVariableStore(efiStore))
-	if err != nil {
-		return nil, nil, fmt.Errorf("create EFI bootloader: %w", err)
+		bootLoader, err = vz.NewEFIBootLoader(vz.WithEFIVariableStore(efiStore))
+		if err != nil {
+			return nil, nil, fmt.Errorf("create EFI bootloader: %w", err)
+		}
 	}
 
 	vzCfg, err := vz.NewVirtualMachineConfiguration(bootLoader, st.Config.CPUs, memBytes)
@@ -511,6 +562,18 @@ func BuildVZConfig(st *State) (*vz.VirtualMachineConfiguration, *NetworkRuntime,
 	vzCfg.SetNetworkDevicesVirtualMachineConfiguration([]*vz.VirtioNetworkDeviceConfiguration{netCfg})
 
 	var fsConfigs []vz.DirectorySharingDeviceConfiguration
+	if config.NormalizeArch(st.Config.Arch) == "amd64" {
+		rosettaShare, err := vz.NewLinuxRosettaDirectoryShare()
+		if err != nil {
+			return nil, nil, fmt.Errorf("create Rosetta directory share for arch=amd64 (run 'softwareupdate --install-rosetta' if missing): %w", err)
+		}
+		rosettaFsCfg, err := vz.NewVirtioFileSystemDeviceConfiguration("rosetta")
+		if err != nil {
+			return nil, nil, err
+		}
+		rosettaFsCfg.SetDirectoryShare(rosettaShare)
+		fsConfigs = append(fsConfigs, rosettaFsCfg)
+	}
 	for i, m := range st.Config.Mounts {
 		hostPath := config.ExpandPath(m.Host)
 		_ = os.MkdirAll(hostPath, 0755)

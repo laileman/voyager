@@ -236,6 +236,7 @@ All configured socket forwards are persisted per VM and automatically re-establi
 | `voyager socket <list\|add\|rm>` | Manage Guest-to-Host Unix domain socket bridges |
 | `voyager net <apply\|list\|get\|rm>` | Manage shared Layer-2 `vmnet` networks |
 | `voyager images [--json]` | List built-in ARM64 Linux cloud image templates |
+| `voyager kernel <list\|pull>` | List and pull public ARM64 Linux kernels for custom VM boot |
 | `voyager validate -f <file.yaml>` | Validate a VM YAML manifest |
 | `voyager version [--json]` | Show version, commit hash, build timestamp, and platform |
 

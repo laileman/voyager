@@ -9,31 +9,46 @@ import (
 
 	"voyager/pkg/config"
 	"voyager/pkg/image"
+	"voyager/pkg/kernel"
 	"voyager/pkg/network"
 	"voyager/pkg/socket"
 	"voyager/pkg/vm"
 )
 
 func newImagesCmd() *cobra.Command {
-	return &cobra.Command{
+	var arch string
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "images",
-		Short: "List available OrbStack-style distro templates",
+		Short: "List available distro templates (arm64 & amd64)",
+		Example: `  voyager images
+  voyager images --arch amd64
+  voyager images --arch arm64`,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			aliases := make([]string, 0, len(image.Registry))
-			for k := range image.Registry {
-				aliases = append(aliases, k)
+			if arch != "" && arch != "all" && config.NormalizeArch(arch) == "" {
+				return fmt.Errorf("unsupported arch %q (supported: arm64, amd64, all)", arch)
 			}
-			sort.Strings(aliases)
+			templates := image.ListCatalog(arch)
+			if asJSON {
+				data, err := json.MarshalIndent(templates, "", "  ")
+				if err != nil {
+					return err
+				}
+				fmt.Println(string(data))
+				return nil
+			}
 			fmt.Printf("%s %s %s %s\n",
 				header("TEMPLATE", 18), header("ARCH", 8), header("RELEASE", 20), header("DESCRIPTION", 0))
-			for _, a := range aliases {
-				t := image.Registry[a]
+			for _, t := range templates {
 				fmt.Printf("%s %-8s %-20s %s\n",
 					pad(t.Alias, 18, ansiBold), t.Arch, t.Release, t.Description)
 			}
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&arch, "arch", "", "filter templates by architecture (arm64, amd64, all)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output as JSON")
+	return cmd
 }
 
 func newValidateCmd() *cobra.Command {
@@ -57,8 +72,24 @@ func validateFile(file string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := image.Resolve(cfg.Image); err != nil {
+	imgTpl, err := image.Resolve(cfg.Image, cfg.Arch)
+	if err != nil {
 		return err
+	}
+	kernelDesc := "default (guest image EFI)"
+	if !cfg.Kernel.IsEmpty() {
+		kArch := "arm64"
+		if cfg.Kernel.Arch != "" {
+			kArch = config.NormalizeArch(cfg.Kernel.Arch)
+		}
+		ke, err := kernel.Resolve(cfg.Kernel.Ref(), kArch)
+		if err != nil {
+			return err
+		}
+		if ke.Arch == "amd64" {
+			return fmt.Errorf("kernel %q has arch amd64; Apple Virtualization.framework requires an arm64 kernel to boot (even when VM arch is amd64 via Rosetta 2)", cfg.Kernel.Ref())
+		}
+		kernelDesc = fmt.Sprintf("%s [%s] (%s)", ke.Alias, ke.Arch, ke.KernelURL)
 	}
 	netDef, err := network.FromConfig(cfg.Network)
 	if err != nil {
@@ -94,7 +125,9 @@ func validateFile(file string) error {
 	}
 	outMap := map[string]any{
 		"name":    cfg.Name,
-		"image":   cfg.Image,
+		"arch":    config.NormalizeArch(cfg.Arch),
+		"image":   fmt.Sprintf("%s (%s)", imgTpl.Alias, imgTpl.Arch),
+		"kernel":  kernelDesc,
 		"cpus":    cfg.CPUs,
 		"memory":  fmt.Sprintf("%d MiB", mem/(1024*1024)),
 		"disk":    fmt.Sprintf("%d GiB", disk/(1024*1024*1024)),

@@ -1,0 +1,20 @@
+name: kernel-test
+arch: amd64
+image: debian:bookworm
+cpus: 2
+memory: 2GiB
+disk: 10GiB
+
+# 可选：自定义内核（支持远程 URL、本地内核文件路径、或 `voyager kernel list` 中的别名；不配置则使用虚拟机镜像默认内核）
+# kernel: https://cloud-images.ubuntu.com/noble/current/unpacked/noble-server-cloudimg-arm64-vmlinuz-generic
+
+network:
+  name: default
+  # ip: 192.168.64.170
+
+ssh:
+  user: voyager
+  port: 22
+
+cloud_init:
+  hostname: kernel-test

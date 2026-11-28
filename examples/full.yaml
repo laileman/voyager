@@ -1,4 +1,5 @@
 name: full-debian
+arch: arm64 # 可选：arm64 (默认) 或 amd64 (启用 Apple Rosetta 2 硬件级 x86_64 支持)
 image: debian:bookworm
 cpus: 2
 memory: 2GiB

@@ -98,7 +98,12 @@ func newCreateCmd() *cobra.Command {
 
 			p.Done("")
 			finished = true
+			archLabel := config.NormalizeArch(cfg.Arch)
+			if archLabel == "amd64" {
+				archLabel = "amd64 (Rosetta 2)"
+			}
 			fmt.Fprintf(out, "%s %s %s\n", ok("✓"), hi(st.Name), ok("is ready"))
+			fmt.Fprintf(out, "  %s %s\n", muted("arch   "), accent(archLabel))
 			fmt.Fprintf(out, "  %s %s %s\n", muted("network"), accent(netDef.Name), muted("("+netDef.Bridge+" "+netDef.Subnet+")"))
 			fmt.Fprintf(out, "  %s %s %s\n", muted("L2 IP  "), accent(st.IP), muted("("+st.MAC+")"))
 			fmt.Fprintf(out, "  %s %s\n", muted("SSH    "), accent("voyager ssh "+st.Name))
@@ -156,8 +161,8 @@ func newListCmd() *cobra.Command {
 				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", fail("error:"), colGray+muted("no VMs found; create one with: voyager create -f examples/docker.yaml"))
 				return nil
 			}
-			fmt.Printf("%s %s %s %s %s %s %s %s\n",
-				header("NAME", 16), header("STATUS", 10), header("IP", 16), header("NETWORK", 10),
+			fmt.Printf("%s %s %s %s %s %s %s %s %s\n",
+				header("NAME", 16), header("STATUS", 10), header("ARCH", 8), header("IP", 16), header("NETWORK", 10),
 				header("CPUS", 6), header("MEMORY", 8), header("DISK", 8), header("IMAGE", 16))
 			for _, s := range states {
 				ip := s.IP
@@ -168,8 +173,9 @@ func newListCmd() *cobra.Command {
 				if name == "" {
 					name = "default"
 				}
-				fmt.Printf("%s %s %s %-10s %-6d %-8s %-8s %s\n",
-					pad(s.Name, 16, ansiBold), statusCell(s.Status, 10), pad(ip, 16, colCyan), name,
+				arch := config.NormalizeArch(s.Config.Arch)
+				fmt.Printf("%s %s %-8s %s %-10s %-6d %-8s %-8s %s\n",
+					pad(s.Name, 16, ansiBold), statusCell(s.Status, 10), arch, pad(ip, 16, colCyan), name,
 					s.Config.CPUs, s.Config.Memory, s.Config.Disk, s.Config.Image)
 			}
 			return nil

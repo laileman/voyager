@@ -38,6 +38,7 @@ func init() {
 		newStopCmd(),
 		newDeleteCmd(),
 		newImagesCmd(),
+		newKernelCmd(),
 		newNetCmd(),
 		newValidateCmd(),
 		newSocketCmd(),
